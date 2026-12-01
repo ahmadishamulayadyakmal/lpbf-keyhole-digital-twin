@@ -46,9 +46,11 @@ validation against measurement.
 - Where the comparison is weak: no experimental melt-pool or CT data are used;
   the Rosenthal point source is singular at the focus and ignores recoil pressure,
   Marangoni flow and powder-scale effects.
-- What was not tested: extrapolation beyond the seven process setpoints, real
-  AM-Bench measurements, temporal latency on plant hardware, and uncertainty
-  intervals over multiple seeds.
+- What was not tested: AlNiCo 8 melt-pool geometry against experiment (the
+  Rosenthal constants are reference IN718 values), real AM-Bench measurements,
+  temporal latency on plant hardware, and uncertainty intervals over multiple
+  seeds. The measured AlNiCo 8 dataset used for the classifier contains no
+  melt-pool geometry and no keyhole labels.
 
 ## 6. Reproduction
 

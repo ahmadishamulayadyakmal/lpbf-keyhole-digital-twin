@@ -1,47 +1,106 @@
-"""End-to-end reproducibility, grouped split and ablation checks."""
+"""End-to-end tests for the measured-data process-window benchmark."""
 
 import csv
 import json
 
-from lpbf_twin.data import SEED, TEST_CONDITIONS, TRAIN_CONDITIONS, generate_synthetic_dataset
+import pytest
+
+from lpbf_twin.data import SEED, grouped_folds_by_power
 from lpbf_twin.pipeline import format_summary, run
 
 
-def test_pipeline_writes_reproducible_artifacts(tmp_path):
+@pytest.fixture(scope="module")
+def results():
+    return run(output_dir=None, seed=SEED)
+
+
+def test_pipeline_reports_every_split_and_model(results):
+    assert set(results["evaluations"]) == {
+        "grouped_power",
+        "grouped_ved",
+        "random_reference",
+    }
+    expected_models = {
+        "majority",
+        "ved_threshold",
+        "ved_logistic",
+        "physics_free",
+        "full_logistic",
+    }
+    for payload in results["evaluations"].values():
+        assert set(payload["classification"]["models"]) == expected_models
+        assert payload["classification"]["n_folds"] == 5
+        for metrics in payload["classification"]["models"].values():
+            assert 0.0 <= metrics["accuracy_mean"] <= 1.0
+            assert 0.0 <= metrics["balanced_accuracy_mean"] <= 1.0
+            auc = metrics["roc_auc_mean"]
+            assert auc is None or 0.0 <= auc <= 1.0
+        assert set(payload["regression"]["models"]) == {
+            "mean_baseline",
+            "ved_only",
+            "full",
+        }
+
+
+def test_physics_expectation_holds_on_measured_data(results):
+    """More energy density must mean less lack-of-fusion porosity."""
+    checks = results["physics_checks"]
+    assert checks["spearman_ved_vs_lof_porosity"] < -0.5
+    # Lack-of-fusion dominates this dataset, so keyhole claims are unsupported.
+    assert checks["median_lof_share_of_total_porosity"] > 0.5
+    assert checks["rosenthal_max_pde_residual_K_per_s"] < checks["rosenthal_tolerance_K_per_s"]
+
+
+def test_energy_density_models_beat_raw_setpoints(results):
+    """The physics-informed feature must be worth more than P and v alone."""
+    for split in ("grouped_power", "grouped_ved"):
+        models = results["evaluations"][split]["classification"]["models"]
+        assert (
+            models["full_logistic"]["balanced_accuracy_mean"]
+            > models["physics_free"]["balanced_accuracy_mean"]
+        )
+
+
+def test_energy_band_holdout_is_harder_than_power_band_holdout(results):
+    """Holding out VED bands (the controlling variable) must cost accuracy."""
+    power = results["evaluations"]["grouped_power"]["classification"]["models"]
+    ved = results["evaluations"]["grouped_ved"]["classification"]["models"]
+    assert ved["full_logistic"]["roc_auc_mean"] < power["full_logistic"]["roc_auc_mean"]
+    assert ved["full_logistic"]["balanced_accuracy_mean"] < (
+        power["full_logistic"]["balanced_accuracy_mean"]
+    )
+
+
+def test_one_parameter_ved_rule_matches_the_full_model(results):
+    """The headline negative result: extra features add ~nothing here."""
+    models = results["evaluations"]["grouped_power"]["classification"]["models"]
+    assert abs(
+        models["ved_threshold"]["roc_auc_mean"] - models["full_logistic"]["roc_auc_mean"]
+    ) < 0.02
+
+
+def test_pipeline_writes_reproducible_artefacts(tmp_path):
     first = run(output_dir=tmp_path, seed=SEED)
-    second = run(output_dir=tmp_path, seed=SEED)
+    payload = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
+    assert payload["provenance"]["dataset_doi"] == "10.5281/zenodo.23390302"
+    assert payload["dataset"]["rows"] == 115
 
-    assert first == second
-    assert (tmp_path / "results.json").is_file()
-    assert (tmp_path / "synthetic_dataset.csv").is_file()
-    with (tmp_path / "results.json").open(encoding="utf-8") as handle:
-        on_disk = json.load(handle)
-    assert on_disk["model"]["roc_auc"] == first["model"]["roc_auc"]
-
-    with (tmp_path / "synthetic_dataset.csv").open(encoding="utf-8") as handle:
+    with (tmp_path / "dataset.csv").open(encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
-    assert len(rows) == first["dataset"]["rows"] == 430
-    assert "ved_j_mm3" in rows[0] and "melt_pool_width_um" in rows[0]
+    assert len(rows) == 115
+    assert "ved_j_mm3" in rows[0] and "total_porosity_pct" in rows[0]
+
+    second = run(output_dir=None, seed=SEED)
+    assert first["evaluations"].keys() == second["evaluations"].keys()
+    for split in first["evaluations"]:
+        a = first["evaluations"][split]["classification"]["models"]
+        b = second["evaluations"][split]["classification"]["models"]
+        for name in a:
+            assert a[name]["accuracy_mean"] == pytest.approx(b[name]["accuracy_mean"])
 
 
-def test_grouped_split_never_mixes_condition_families():
-    dataset = generate_synthetic_dataset(seed=SEED)
-    train, test = dataset.split()
-    assert {row["condition_id"] for row in train} == set(TRAIN_CONDITIONS)
-    assert {row["condition_id"] for row in test} == set(TEST_CONDITIONS)
-    assert set(TRAIN_CONDITIONS).isdisjoint(TEST_CONDITIONS)
-
-
-def test_physics_features_improve_over_baselines():
-    results = run(output_dir=None, seed=SEED)
-    model = results["model"]
-    majority = results["baselines"]["majority_class"]
-    physics_free = results["baselines"]["physics_free_logistic"]
-
-    assert 0.0 <= model["accuracy"] <= 1.0
-    assert 0.0 <= model["roc_auc"] <= 1.0
-    assert model["accuracy"] > majority["accuracy"] + 0.10
-    assert model["roc_auc"] > physics_free["roc_auc"] + 0.10
-    assert results["verification"]["max_pde_residual_K_per_s"] < 1.0
-    assert 0.30 < results["dataset"]["test_positive_fraction"] < 0.70
-    assert "accuracy" in format_summary(results)
+def test_summary_is_human_readable(results):
+    text = format_summary(results)
+    assert "grouped_power" in text
+    assert "ROC AUC" in text
+    assert "Spearman" in text

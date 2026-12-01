@@ -1,152 +1,275 @@
-"""Deterministic, clearly labelled SYNTHETIC LPBF benchmark.
+"""Measured PBF-LB process-window data for AlNiCo 8.
 
-No AM-Bench measurements and no plant data are stored in this repository.
-The seven process setpoints echo the *shape* of a public single-track study
-but all signals and labels below are generated in code from the analytical
-physics model plus stated noise.  Reference literature values are quoted in
-README.md only as external literature, never as locally reproduced results.
+Source: Reijonen et al., *Processability of AlNiCo 8 magnets via laser powder
+bed fusion additive manufacturing*, Euro PM2026 Proceedings (EPMA),
+DOI 10.59499/EP267157253, with the specimen-level dataset on Zenodo,
+DOI 10.5281/zenodo.23390302 (CC BY 4.0).
+
+Each row is one specimen: laser power [W], scanning speed [mm/s], hatch
+distance [mm], layer thickness [mm], and the porosity measured on optical
+micrographs of the cross-section - total, lack-of-fusion and crack porosity,
+all in percent.  Nothing here is simulated or synthesised.
+
+Scope note
+----------
+This is a **lack-of-fusion dominated** dataset: at low volumetric energy
+density the specimens do not fuse.  It contains no in-situ melt-pool signal and
+no keyhole-labelled observations, so no keyhole-specific claim may be made from
+it.  See ``README.md`` ("Scope and honest limits").
 """
 
 from __future__ import annotations
 
+import csv
+import hashlib
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterable, List, Sequence, Tuple
 
 import numpy as np
 
-from .physics import (
-    melt_pool_half_width_mm,
-    melt_pool_length_mm,
-    volumetric_energy_density,
-)
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DATASET_CSV = REPO_ROOT / "data" / "raw" / "alnico8_pbf_porosity.csv"
+DATASET_SHA256 = REPO_ROOT / "data" / "raw" / "alnico8_pbf_porosity.sha256"
 
-HATCH_MM = 0.11  # mm
-LAYER_MM = 0.04  # mm
-SEED = 20240117
+#: Specimens at or above this total porosity [%] are classed as rejects.
+#: A screening choice for this case study, not a standards acceptance limit.
+REJECT_THRESHOLD_PCT = 5.0
 
-# Illustrative synthetic keyhole boundary: NOT a measured AM-Bench threshold.
-VED_THRESHOLD_J_MM3 = 70.0  # J/mm^3
-VED_LOGIT_SCALE_J_MM3 = 8.0  # J/mm^3
-WIDTH_LOGIT_WEIGHT = 2.0  # dimensionless
-WIDTH_LOGIT_SCALE_UM = 15.0  # micrometre
-LABEL_NOISE_SIGMA = 0.35  # dimensionless logit noise
-POWER_JITTER_W = 12.0  # W (1 sigma, within-condition process drift)
-SPEED_JITTER_MM_S = 50.0  # mm/s (1 sigma)
-ABSORPTIVITY_MEAN = 0.35  # dimensionless
-ABSORPTIVITY_JITTER = 0.10  # dimensionless, 1 sigma (amplified synthetic powder-bed variation)
+#: Fixed seed for the random-split reference only; grouped splits are seeded by
+#: construction and need no RNG.
+SEED = 20261201
+N_FOLDS = 5
 
-# (condition_id, nominal power [W], nominal scan speed [mm/s])
-NOMINAL_CONDITIONS = (
-    (0, 150.0, 1000.0),
-    (1, 180.0, 900.0),
-    (2, 220.0, 900.0),
-    (3, 260.0, 800.0),
-    (4, 300.0, 750.0),
-    (5, 360.0, 700.0),
-    (6, 420.0, 650.0),
-)
-SAMPLES_PER_CONDITION = (80, 80, 80, 60, 50, 40, 40)
+VED_COLUMN = "ved_j_mm3"
+TARGET_CLASS = "reject"
+TARGET_REGRESSION = "log10_total_porosity"
 
-# Grouped holdout: hold out the two mid-power condition families entirely.
-TRAIN_CONDITIONS = (0, 1, 4, 5, 6)
-TEST_CONDITIONS = (2, 3)
-
+#: Process parameters plus the two standard energy metrics derived from them.
+#: Every input is measured process data; nothing is model output.
 FEATURE_COLUMNS = (
     "power_w",
     "speed_mm_s",
+    "hatch_mm",
+    "layer_mm",
+    "le_j_mm",
     "ved_j_mm3",
-    "melt_pool_width_um",
-    "melt_pool_length_mm",
 )
+#: Ablation: raw setpoints only, no energy-density engineering.
 PHYSICS_FREE_COLUMNS = ("power_w", "speed_mm_s")
-TARGET_COLUMN = "keyhole_pore"
+
+_SPECIMEN_FIELDS = {
+    "power_w": "laser_power_[W]",
+    "speed_mm_s": "scanning_speed_[mm/s]",
+    "hatch_mm": "hatch_distance_[mm]",
+    "layer_mm": "layer_thickness_[mm]",
+    "total_porosity_pct": "total_porosity_[pct]",
+    "lof_porosity_pct": "lof_porosity_[pct]",
+    "crack_porosity_pct": "crack_porosity_[pct]",
+}
+
+_NULL_TOKENS = {"", "n/a", "na", "-", "nan"}
+
+
+def _parse_number(text: str) -> float | None:
+    """Parse one numeric cell; blanks and ``N/A`` become ``None`` (not zero)."""
+    cleaned = text.strip()
+    if cleaned.lower() in _NULL_TOKENS:
+        return None
+    return float(cleaned)
+
+
+def sha256_of(path: Path) -> str:
+    """Return the SHA-256 hex digest of a file."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def verify_checksum() -> str:
+    """Check the bundled CSV against its pin; return the digest."""
+    if not DATASET_CSV.is_file():
+        raise FileNotFoundError(f"dataset not found: {DATASET_CSV}")
+    if not DATASET_SHA256.is_file():
+        raise FileNotFoundError(f"checksum pin not found: {DATASET_SHA256}")
+    expected = DATASET_SHA256.read_text(encoding="utf-8").split()[0]
+    actual = sha256_of(DATASET_CSV)
+    if actual != expected:
+        raise ValueError(
+            f"dataset checksum mismatch: expected {expected}, got {actual}. "
+            "Restore it with scripts/fetch_alnico.py --update."
+        )
+    return actual
+
+
+def load_dataset() -> List[dict]:
+    """Load and validate every specimen as a plain dict of SI-friendly floats.
+
+    Columns keep their units in the key names.  Derived columns:
+
+    ``le_j_mm``
+        line energy P/v in J/mm.
+    ``ved_j_mm3``
+        volumetric energy density P/(v*h*t) in J/mm^3, re-derived here so the
+        arithmetic is auditable against the published ``VED_[J/mm3]`` column.
+    ``reject``
+        1 when ``total_porosity_pct >= REJECT_THRESHOLD_PCT``.
+    ``log10_total_porosity``
+        base-10 log of total porosity in percent, used for regression because
+        the target spans 0.55 % to 55.7 % (two decades).
+    """
+    verify_checksum()
+    rows: List[dict] = []
+    with DATASET_CSV.open(encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle, delimiter=";")
+        fieldnames = reader.fieldnames or []
+        missing = [c for c in _SPECIMEN_FIELDS.values() if c not in fieldnames]
+        if missing:
+            raise ValueError(f"dataset is missing required columns: {missing}")
+        for raw in reader:
+            row: dict = {"specimen_id": raw["specimen_id"].strip()}
+            for key, column in _SPECIMEN_FIELDS.items():
+                row[key] = _parse_number(raw[column])
+            row["scanning_strategy"] = raw["scanning_strategy"].strip()
+            required = (
+                "power_w",
+                "speed_mm_s",
+                "hatch_mm",
+                "layer_mm",
+                "total_porosity_pct",
+            )
+            if any(row[key] is None for key in required):
+                continue  # specimen without a usable setpoint/target pair
+            row["le_j_mm"] = row["power_w"] / row["speed_mm_s"]
+            row["ved_j_mm3"] = (
+                row["power_w"] / (row["speed_mm_s"] * row["hatch_mm"] * row["layer_mm"])
+            )
+            row["reject"] = int(row["total_porosity_pct"] >= REJECT_THRESHOLD_PCT)
+            row["log10_total_porosity"] = float(np.log10(row["total_porosity_pct"]))
+            rows.append(row)
+
+    if not rows:
+        raise ValueError("dataset contains no usable specimens")
+    _validate_rows(rows)
+    return rows
+
+
+def _validate_rows(rows: Sequence[dict]) -> None:
+    """Domain guards: positive process parameters, porosity in a sane range."""
+    for row in rows:
+        for key in ("power_w", "speed_mm_s", "hatch_mm", "layer_mm"):
+            value = row[key]
+            if value is None or not np.isfinite(value) or value <= 0.0:
+                raise ValueError(
+                    f"specimen {row['specimen_id']}: {key} must be finite and positive"
+                )
+        total = row["total_porosity_pct"]
+        if not (0.0 <= total <= 100.0):
+            raise ValueError(
+                f"specimen {row['specimen_id']}: total porosity {total} % "
+                "is outside 0-100 %"
+            )
+        lof, crack = row["lof_porosity_pct"], row["crack_porosity_pct"]
+        if lof is not None and crack is not None and lof + crack > total + 0.5:
+            raise ValueError(
+                f"specimen {row['specimen_id']}: lack-of-fusion + crack porosity "
+                "exceeds total porosity"
+            )
 
 
 @dataclass(frozen=True)
-class SyntheticDataset:
-    """Rows of one synthetic build condition plus provenance metadata."""
+class Fold:
+    """One train/test split as positional indices into the dataset list."""
 
-    rows: tuple[dict[str, float | int], ...]
-    seed: int
-    generator: str = "lpbf_twin.data.generate_synthetic_dataset"
-
-    def split(self) -> tuple[list[dict], list[dict]]:
-        """Return (train, test) split by *condition family*, never by row."""
-        train = [row for row in self.rows if row["condition_id"] in TRAIN_CONDITIONS]
-        test = [row for row in self.rows if row["condition_id"] in TEST_CONDITIONS]
-        if not train or not test:
-            raise RuntimeError("grouped split produced an empty partition")
-        return train, test
+    name: str
+    train: Tuple[int, ...]
+    test: Tuple[int, ...]
 
 
-def _sigmoid(value: float) -> float:
-    return 1.0 / (1.0 + float(np.exp(-value)))
+def _assemble_folds(name: str, assignments: np.ndarray) -> List[Fold]:
+    """Turn per-row group labels (0..k-1) into leave-one-group-out folds."""
+    folds: List[Fold] = []
+    for group in sorted(set(assignments.tolist())):
+        test = np.where(assignments == group)[0]
+        train = np.where(assignments != group)[0]
+        if len(test) == 0 or len(train) == 0:
+            raise ValueError(f"fold {group} is empty")
+        folds.append(
+            Fold(
+                name=f"{name}_{group}",
+                train=tuple(train.tolist()),
+                test=tuple(test.tolist()),
+            )
+        )
+    return folds
 
 
-def generate_synthetic_dataset(seed: int = SEED) -> SyntheticDataset:
-    """Generate the synthetic benchmark with a fixed, reproducible seed.
+def grouped_folds_by_power(rows: Sequence[dict], n_folds: int = N_FOLDS) -> List[Fold]:
+    """Contiguous bands of laser power: extrapolate to an unseen power window.
 
-    Features (units in column names): laser power [W], scan speed [mm/s],
-    volumetric energy density [J/mm^3], melt-pool width [micrometre],
-    melt-pool trailing length [mm].  Target ``keyhole_pore`` is 1 when a
-    keyhole pore is labelled present by CT, 0 otherwise (dimensionless).
+    Powers are sorted and cut into ``n_folds`` contiguous bands, so no power
+    setpoint is shared between train and test.  This is the industrial question:
+    a new parameter window is qualified before anyone runs it.
+    """
+    powers = sorted({row["power_w"] for row in rows})
+    if len(powers) < n_folds:
+        raise ValueError("not enough distinct power levels for the requested folds")
+    band_of_power = {
+        power: min(n_folds - 1, i * n_folds // len(powers))
+        for i, power in enumerate(powers)
+    }
+    assignments = np.array([band_of_power[row["power_w"]] for row in rows])
+    return _assemble_folds("power_band", assignments)
 
-    Each track also gets a synthetic per-track absorptivity draw from
-    ``N(ABSORPTIVITY_MEAN, ABSORPTIVITY_JITTER)``.  That variation is
-    deliberately amplified so that physics-derived melt-pool features carry
-    information beyond raw power/speed; it is not a measured distribution.
-    Labels are drawn from a Bernoulli law whose logit increases with the
-    absorption-corrected energy density and melt-pool width.  This makes the
-    benchmark a *synthetic* classification task; it is not evidence about
-    real IN718 parts.
+
+def grouped_folds_by_ved(rows: Sequence[dict], n_folds: int = N_FOLDS) -> List[Fold]:
+    """Quantile bands of volumetric energy density: extrapolate in energy input.
+
+    Harder than the power split, because VED is the variable that actually
+    controls lack-of-fusion: holding out a band forces the model to predict
+    outside the label range it saw.
+    """
+    ved = np.array([row[VED_COLUMN] for row in rows], dtype=float)
+    edges = np.quantile(ved, np.linspace(0.0, 1.0, n_folds + 1)[1:-1])
+    assignments = np.digitize(ved, edges)
+    return _assemble_folds("ved_band", assignments)
+
+
+def random_folds(
+    rows: Sequence[dict], n_folds: int = N_FOLDS, seed: int = SEED
+) -> List[Fold]:
+    """Shuffled folds - kept only as an *optimistic* reference.
+
+    Specimens from the same parameter neighbourhood land on both sides of the
+    split, so this number flatters the model.  It is reported to show the size
+    of that optimism, never as a headline.
     """
     rng = np.random.default_rng(seed)
-    rows: list[dict[str, float | int]] = []
+    assignments = np.arange(len(rows)) % n_folds
+    rng.shuffle(assignments)
+    return _assemble_folds(f"random_seed{seed}", assignments)
 
-    for condition_id, nominal_power, nominal_speed in NOMINAL_CONDITIONS:
-        count = SAMPLES_PER_CONDITION[condition_id]
-        powers = np.clip(
-            rng.normal(nominal_power, POWER_JITTER_W, count), 20.0, None
-        )
-        speeds = np.clip(
-            rng.normal(nominal_speed, SPEED_JITTER_MM_S, count), 50.0, None
-        )
-        absorptivities = np.clip(
-            rng.normal(ABSORPTIVITY_MEAN, ABSORPTIVITY_JITTER, count), 0.15, 0.55
-        )
-        for power, speed, absorptivity in zip(powers, speeds, absorptivities):
-            ved = volumetric_energy_density(
-                float(power), float(speed), HATCH_MM, LAYER_MM
-            )
-            width_um = (
-                1000.0
-                * 2.0
-                * melt_pool_half_width_mm(
-                    float(power), float(speed), absorptivity=float(absorptivity)
-                )
-            )
-            length_mm = melt_pool_length_mm(
-                float(power), absorptivity=float(absorptivity)
-            )
-            # Effective (absorption-corrected) energy density drives keyhole
-            # onset.  The digital-twin features see absorption through the
-            # melt-pool dimensions; raw power/speed alone do not.
-            effective_ved = ved * float(absorptivity) / ABSORPTIVITY_MEAN
-            logit = (
-                (effective_ved - VED_THRESHOLD_J_MM3) / VED_LOGIT_SCALE_J_MM3
-                + WIDTH_LOGIT_WEIGHT * (width_um - 50.0) / WIDTH_LOGIT_SCALE_UM
-                + rng.normal(0.0, LABEL_NOISE_SIGMA)
-            )
-            label = int(rng.random() < _sigmoid(logit))
-            rows.append(
-                {
-                    "condition_id": condition_id,
-                    "power_w": float(power),
-                    "speed_mm_s": float(speed),
-                    "ved_j_mm3": ved,
-                    "melt_pool_width_um": width_um,
-                    "melt_pool_length_mm": length_mm,
-                    TARGET_COLUMN: label,
-                }
-            )
 
-    return SyntheticDataset(rows=tuple(rows), seed=seed)
+def split_rows(rows: Sequence[dict], fold: Fold) -> Tuple[List[dict], List[dict]]:
+    """Return ``(train_rows, test_rows)`` for one fold."""
+    return ([rows[i] for i in fold.train], [rows[i] for i in fold.test])
+
+
+def feature_matrix(
+    rows: Iterable[dict], columns: Sequence[str] = FEATURE_COLUMNS
+) -> np.ndarray:
+    """Stack the requested numeric columns into an ``(n_samples, n_features)`` array."""
+    matrix = np.asarray([[float(row[c]) for c in columns] for row in rows], dtype=float)
+    if matrix.ndim != 2 or matrix.size == 0:
+        raise ValueError("feature matrix is empty")
+    if not np.isfinite(matrix).all():
+        raise ValueError("feature matrix contains non-finite values")
+    return matrix
+
+
+def targets(rows: Sequence[dict], column: str = TARGET_CLASS) -> np.ndarray:
+    """Return the classification (int 0/1) or regression (float) target."""
+    values = np.asarray([row[column] for row in rows], dtype=float)
+    return values.astype(int) if column == TARGET_CLASS else values

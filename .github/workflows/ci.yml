@@ -51,8 +51,28 @@ jobs:
           print("README sections and CITATION.cff: OK")
           PY
 
+      - name: Verify measured dataset bytes
+        run: python scripts/fetch_alnico.py --check
+
       - name: Run pytest
         run: python -m pytest -q
 
       - name: Reproduce benchmark
         run: python benchmarks/run_benchmark.py
+
+      - name: Check benchmark results
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          r = json.loads(Path("benchmarks/results.json").read_text())
+          assert r["dataset"]["rows"] == 115, r["dataset"]["rows"]
+          assert r["provenance"]["dataset_doi"] == "10.5281/zenodo.23390302"
+          assert r["data_policy"].startswith("MEASURED")
+          power = r["evaluations"]["grouped_power"]["classification"]["models"]
+          assert power["ved_threshold"]["balanced_accuracy_mean"] > 0.9
+          assert power["full_logistic"]["roc_auc_mean"] > power["physics_free"]["roc_auc_mean"]
+          assert r["physics_checks"]["spearman_ved_vs_lof_porosity"] < -0.5
+          assert Path("benchmarks/dataset.csv").stat().st_size > 0
+          print("measured-data benchmark check: OK")
+          PY
