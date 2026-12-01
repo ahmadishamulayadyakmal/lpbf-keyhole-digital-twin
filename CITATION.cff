@@ -3,10 +3,12 @@ title: LPBF melt pool & AM-Bench
 message: If you use this software, please cite it.
 type: software
 version: 0.1.0
-date-released: 2026-11-24
+date-released: 2026-12-01
 license: MIT
 authors:
   - family-names: Akmal
     given-names: Ahmad Ishamul Ayady
 abstract: >-
-  Open-data metallurgy case study: LPBF melt pool & AM-Bench.
+  Reproducible LPBF case study: verified Rosenthal melt-pool model and an
+  in-situ keyhole classifier on a deterministic synthetic benchmark. No
+  plant or proprietary data are included; AM-Bench results are external literature.

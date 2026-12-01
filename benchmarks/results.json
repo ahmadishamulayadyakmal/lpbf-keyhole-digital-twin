@@ -1,0 +1,93 @@
+{
+  "case": "C09 lpbf-keyhole-digital-twin",
+  "version": "0.1.0",
+  "data_policy": "SYNTHETIC benchmark generated locally; no AM-Bench or plant data stored",
+  "provenance": {
+    "seed": 20240117,
+    "python": "3.13.14",
+    "numpy": "2.5.5",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "run_command": "python benchmarks/run_benchmark.py"
+  },
+  "dataset": {
+    "rows": 430,
+    "train_rows": 290,
+    "test_rows": 140,
+    "train_conditions": [
+      0,
+      1,
+      4,
+      5,
+      6
+    ],
+    "test_conditions": [
+      2,
+      3
+    ],
+    "split": "grouped by condition family (no random row split)",
+    "train_positive_fraction": 0.43448275862068964,
+    "test_positive_fraction": 0.4928571428571429,
+    "feature_columns_with_units": [
+      "power_w",
+      "speed_mm_s",
+      "ved_j_mm3",
+      "melt_pool_width_um",
+      "melt_pool_length_mm"
+    ],
+    "target": "keyhole_pore"
+  },
+  "model": {
+    "type": "L2 logistic regression, standardised inputs, balanced class weights",
+    "trained_on": [
+      "power_w",
+      "speed_mm_s",
+      "ved_j_mm3",
+      "melt_pool_width_um",
+      "melt_pool_length_mm"
+    ],
+    "accuracy": 0.8285714285714286,
+    "roc_auc": 0.9048785466421718,
+    "f1": {
+      "class_0_f1": 0.8285714285714286,
+      "class_1_f1": 0.8285714285714286
+    },
+    "confusion_matrix": {
+      "tn": 58,
+      "fp": 13,
+      "fn": 11,
+      "tp": 58
+    },
+    "final_training_loss": 0.14218351508564425
+  },
+  "baselines": {
+    "majority_class": {
+      "description": "predict the most frequent class on the held-out conditions",
+      "predicted_class": 0,
+      "accuracy": 0.5071428571428571,
+      "roc_auc": null
+    },
+    "physics_free_logistic": {
+      "description": "same classifier using only raw power [W] and speed [mm/s]",
+      "features": [
+        "power_w",
+        "speed_mm_s"
+      ],
+      "accuracy": 0.6142857142857143,
+      "roc_auc": 0.6954480506225761,
+      "f1": {
+        "class_0_f1": 0.6707317073170732,
+        "class_1_f1": 0.5344827586206896
+      }
+    }
+  },
+  "verification": {
+    "reference": "Rosenthal 3-D moving point source; alpha*lap(T) + v*dT/dx = 0 away from source",
+    "max_pde_residual_K_per_s": 0.16850848538706487,
+    "tolerance_K_per_s": 1.0
+  },
+  "limitations": [
+    "Synthetic labels are generated from the physics features, so the physics ablation gain is by construction.",
+    "Rosenthal point source is singular at the focus and omits powder-scale stochasticity, recoil pressure and real absorption variation.",
+    "No AM-Bench measurement or plant sensor stream is reproduced here; literature results are quoted only in README.md."
+  ]
+}
