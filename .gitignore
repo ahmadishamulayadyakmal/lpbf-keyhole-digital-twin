@@ -12,6 +12,10 @@ dist/
 .pixi/
 data/raw/*
 !data/raw/.gitkeep
+# The measured AlNiCo 8 dataset is bundled on purpose (11 kB, CC BY 4.0) so the
+# case runs offline from a clean checkout. Other downloads stay ignored.
+!data/raw/alnico8_pbf_porosity.csv
+!data/raw/alnico8_pbf_porosity.sha256
 .env
 .env.*
 !.env.example

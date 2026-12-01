@@ -4,7 +4,7 @@ All models here are deliberately small and runnable without proprietary data.
 Units are part of the public API: see each function docstring.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from . import classifier, data, metrics, physics, pipeline
 

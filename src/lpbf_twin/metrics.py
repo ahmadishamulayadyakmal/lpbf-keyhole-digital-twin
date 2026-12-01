@@ -99,3 +99,69 @@ def prevalence(y_true: np.ndarray | list[int]) -> float:
     if truth.size == 0:
         raise ValueError("y_true must be non-empty")
     return float(np.mean(truth == 1))
+
+
+def mean_absolute_error(y_true, y_pred) -> float:
+    """Mean absolute error in the units of the inputs (here: log10 porosity, dex)."""
+    truth = np.asarray(y_true, dtype=float)
+    pred = np.asarray(y_pred, dtype=float)
+    if truth.shape != pred.shape or truth.size == 0:
+        raise ValueError("y_true and y_pred must be equal-length, non-empty")
+    if not (np.isfinite(truth).all() and np.isfinite(pred).all()):
+        raise ValueError("inputs must be finite")
+    return float(np.mean(np.abs(truth - pred)))
+
+
+def balanced_accuracy(y_true, y_pred) -> float:
+    """Mean of per-class recall (dimensionless); 0.5 for a constant prediction.
+
+    Preferred over plain accuracy when the reject class is the minority: a
+    model that never predicts a reject still scores ~0.72 raw accuracy here.
+    """
+    truth = np.asarray(y_true, dtype=int)
+    pred = np.asarray(y_pred, dtype=int)
+    if truth.shape != pred.shape or truth.size == 0:
+        raise ValueError("y_true and y_pred must be equal-length, non-empty")
+    recalls = []
+    for label in (0, 1):
+        mask = truth == label
+        if mask.any():
+            recalls.append(float(np.mean(pred[mask] == label)))
+    return float(np.mean(recalls))
+
+
+def _average_ranks(values: np.ndarray) -> np.ndarray:
+    """Ranks with midpoint tie handling (1-based)."""
+    order = np.argsort(values, kind="stable")
+    sorted_values = values[order]
+    ranks = np.empty(len(values), dtype=float)
+    index = 0
+    while index < len(values):
+        end = index
+        while end < len(values) and sorted_values[end] == sorted_values[index]:
+            end += 1
+        ranks[order[index:end]] = 0.5 * (index + end - 1) + 1.0
+        index = end
+    return ranks
+
+
+def spearman(x, y) -> float:
+    """Spearman rank correlation (dimensionless, -1..1).
+
+    Used to test the physical expectation that higher volumetric energy density
+    means less lack-of-fusion porosity. Returns 0.0 when either input is
+    constant.
+    """
+    a = np.asarray(x, dtype=float)
+    b = np.asarray(y, dtype=float)
+    if a.shape != b.shape or a.size < 3:
+        raise ValueError("inputs must be equal-length with at least 3 points")
+    if not (np.isfinite(a).all() and np.isfinite(b).all()):
+        raise ValueError("inputs must be finite")
+    ra, rb = _average_ranks(a), _average_ranks(b)
+    ra = ra - ra.mean()
+    rb = rb - rb.mean()
+    denominator = float(np.sqrt(np.sum(ra**2) * np.sum(rb**2)))
+    if denominator == 0.0:
+        return 0.0
+    return float(np.sum(ra * rb) / denominator)

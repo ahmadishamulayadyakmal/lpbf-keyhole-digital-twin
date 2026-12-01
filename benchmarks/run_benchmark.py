@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Reproduce the C09 synthetic LPBF keyhole benchmark from a clean checkout.
+"""Reproduce the C09 measured AlNiCo 8 process-window benchmark.
 
 Run from the repository root:
 
     python benchmarks/run_benchmark.py
 
-Writes ``benchmarks/results.json`` and ``benchmarks/synthetic_dataset.csv``.
+Writes ``benchmarks/results.json`` and ``benchmarks/dataset.csv``.
 """
 
 from __future__ import annotations

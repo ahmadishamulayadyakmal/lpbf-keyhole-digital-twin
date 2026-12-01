@@ -1,145 +1,199 @@
-# Keyhole porosity and in-situ defect detection in LPBF (C09)
+# Porosity process windows in LPBF (C09)
 
-A small, fully reproducible case study: an analytical melt-pool / energy-density
-model plus an in-situ defect classifier on a **synthetic, locally generated**
-benchmark. Every reported number below is computed by this repository; no
-external dataset or plant measurement is bundled.
+A reproducible case study built on **measured experimental data**: 115 AlNiCo 8
+specimens manufactured on an SLM 125 HL, with porosity measured on polished
+cross-sections. The question is not "can ML beat a baseline" but "what actually
+controls reject-grade porosity, and does a more complex model help?".
+
+The honest answer from this dataset: **a single volumetric-energy-density
+threshold performs as well as a six-feature logistic model**, and both degrade
+when asked to extrapolate to an unseen energy-density band.
 
 ## Industrial problem
 
-In laser powder bed fusion (LPBF) of IN718, excessive *effective* energy input
-creates a vapour depression (keyhole) and entrapped pores. Post-build CT detects
-the pores only after the part is built, so an in-situ classifier using process
-signals and melt-pool features is needed. Keyhole instability, spatter,
-denudation and absorption variation make the physics multi-scale; a full
-simulation is too expensive to run inline. This repo implements the smallest
-credible slice: a verified analytical melt-pool model feeding a lightweight
-classifier, with a held-out-condition evaluation and an explicit ablation.
+In laser powder bed fusion, a parameter window that is too cold produces
+lack-of-fusion porosity; one that is too hot can produce keyhole porosity. Builds
+are expensive, so a plant wants to screen a new (power, speed, hatch, layer)
+setpoint before printing. A model that looks excellent on a random row split can
+still fail on a genuinely new window, because neighbouring setpoints share
+physics and appear on both sides of the split.
+
+This repository therefore scores every model on **grouped holdouts** as well as
+a shuffled reference split, and pits the ML model against a one-parameter
+physical rule.
 
 ## Data (no plant data)
 
-**All data in this repository are synthetic.** `src/lpbf_twin/data.py` generates
-430 tracks deterministically (seed `20240117`) from seven process setpoints
-(laser power 150--420 W, scan speed 650--1000 mm/s, hatch 0.11 mm, layer 0.04 mm).
-Each track receives Gaussian jitter in power (12 W), speed (50 mm/s) and
-absorption (0.10 absolute, 1 sigma), and a Bernoulli keyhole label from a
-stated logit rule. The absorption jitter is intentionally amplified so the
-physics ablation is identifiable; it is **not** a measured distribution.
+- **Measured, CC BY 4.0:** *Experimental dataset for porosity as a function of
+  processing parameters in PBF-LB AM of Alnico 8 alloy* — Zenodo
+  [DOI 10.5281/zenodo.23390302](https://doi.org/10.5281/zenodo.23390302),
+  associated paper
+  [DOI 10.59499/EP267157253](https://doi.org/10.59499/EP267157253).
+  Bundled byte-identical as `data/raw/alnico8_pbf_porosity.csv` (11,166 bytes,
+  upstream MD5 `4c4c37318fd8c4301ce345ebcbb90e94`, SHA-256 pin alongside).
+  Full provenance: `data/PROVENANCE.md`.
+- **115 specimens**, laser power 100–225 W, scan speed 600–1600 mm/s, hatch
+  0.08–0.12 mm, layer 0.03–0.05 mm; VED 12.5–111.1 J/mm³. Measured total
+  porosity 0.551–55.668 %, reported separately as lack-of-fusion and crack
+  porosity (3 specimens lack the split and are parsed as `None`, never zero).
+- `benchmarks/dataset.csv` — parsed dataset plus derived `le_j_mm`,
+  `ved_j_mm3`, `reject` and `log10_total_porosity`.
+- `benchmarks/results.json` — every computed metric, per fold, with provenance.
+- No AM-Bench file, no CT scan, no plant sensor stream, no proprietary data.
+  AM-Bench numbers in the literature list are **external literature**, never
+  locally reproduced results.
 
-- `benchmarks/synthetic_dataset.csv` — the full generated benchmark; column names carry units.
-- `benchmarks/results.json` — every computed metric and its provenance.
-- Grouped holdout: conditions 0, 1, 4, 5, 6 train; conditions 2, 3 test. The split is by
-  condition family, never by random row, so no setpoint leaks across the split.
-- No AM-Bench file, no CT scan, no plant sensor stream and no proprietary data are stored here.
-- Any AM-Bench number found in the literature references below is **external literature**,
-  not a result reproduced by this repository.
+## Scope and honest limits
+
+The repository name says *keyhole*, but **this dataset cannot support a
+keyhole-specific claim**. It contains no in-situ melt-pool signal and no
+keyhole-labelled observations: the median lack-of-fusion share of total
+porosity is **0.73**, and the Spearman correlation between VED and LoF porosity
+is **−0.855**, i.e. this is a cold/low-energy, lack-of-fusion dominated process
+window. The case is therefore a **process-window / reject-screening model**,
+not an in-situ keyhole detector. `src/lpbf_twin/physics.py` keeps the verified
+Rosenthal solver, but its material constants are explicitly labelled
+**reference IN718 values** and are used only for the analytical PDE check —
+never to fit or score AlNiCo 8 specimens.
 
 ## Tool chain
 
-1. **Physics** (`src/lpbf_twin/physics.py`): volumetric energy density
-   `VED = P/(v*h*t)` in J/mm³, and the Rosenthal 3-D moving-point-source solution
-   `T = T0 + (eta*P)/(2*pi*k*R) * exp(-v*(R+x)/(2*alpha))` in °C, with
-   `k = 11 W/(m K)`, `alpha = 3 mm²/s`, `eta = 0.35`, `T0 = 25 °C`,
-   liquidus `1330 °C`. Melt-pool trailing length and transverse width come from
-   the liquidus contour.
-2. **Code verification**: centred finite differences confirm
-   `alpha*laplacian(T) + v*dT/dx = 0` away from the source.
-3. **Classifier** (`src/lpbf_twin/classifier.py`): L2 logistic regression on
-   standardised inputs with balanced class weights, trained by full-batch
-   gradient descent (NumPy only, no scikit-learn).
-4. **Evaluation** (`src/lpbf_twin/metrics.py`): accuracy, rank-based ROC AUC with
-   tie handling, per-class F1, confusion matrix, and a majority-class baseline.
-5. **Ablation**: the same classifier restricted to raw power [W] and speed [mm/s],
-   i.e. with no melt-pool / energy-density features.
+1. **Physics** (`src/lpbf_twin/physics.py`): `VED = P/(v*h*t)` in J/mm³ and the
+   Rosenthal 3-D moving-point-source solution in °C, code-verified against
+   `alpha*laplacian(T) + v*dT/dx = 0` by centred finite differences.
+2. **Data** (`src/lpbf_twin/data.py`): checksum-guarded CSV loader with unit
+   checks, missing-value handling, re-derived LE/VED, and three fold schemes.
+3. **Models** (`src/lpbf_twin/classifier.py`, `pipeline.py`): NumPy-only L2
+   logistic regression with balanced class weights, a one-parameter VED
+   threshold rule, and lightly ridge-penalised least squares for regression.
+4. **Evaluation** (`src/lpbf_twin/metrics.py`): accuracy, balanced accuracy,
+   rank-based ROC AUC with tie handling, per-class F1, confusion matrix, MAE in
+   dex, Spearman rank correlation.
 
 ## Reproduce
 
-From a clean checkout of this repository:
+From a clean checkout (offline — the dataset is bundled):
 
 ```bash
 python -m venv .venv
-# Windows:
-.venv/Scripts/python.exe -m pip install -r requirements.txt
-.venv/Scripts/python.exe -m pytest -q
-.venv/Scripts/python.exe benchmarks/run_benchmark.py
-# Linux/macOS: use .venv/bin/python instead of .venv/Scripts/python.exe
+# Windows: .venv\Scripts\python -m pip install -r requirements.txt
+# Linux/macOS: .venv/bin/python -m pip install -r requirements.txt
+.venv/Scripts/python scripts/fetch_alnico.py --check
+.venv/Scripts/python -m pytest -q
+.venv/Scripts/python benchmarks/run_benchmark.py
 ```
 
-The benchmark runner writes `benchmarks/results.json` and
-`benchmarks/synthetic_dataset.csv`. It uses only paths relative to its own file,
-so it works from any working directory (verified). Measured end-to-end wall time
-including interpreter startup: 1.86 s on an AMD64 (Family 25 Model 97) Windows 11
-host with 32 logical cores, Python 3.13.14 and NumPy 2.5.5. No GPU, Fortran
-compiler or network access is needed. CI uses Python 3.11.
+The runner writes `benchmarks/results.json` and `benchmarks/dataset.csv` and
+uses only paths relative to its own file. Measured wall time: **2.7 s**
+end-to-end including interpreter startup (AMD64 Family 25 Model 97, Windows 11,
+Python 3.13.14, NumPy 2.5.5); `pytest -q` 28 tests. No GPU, no network. CI uses
+Python 3.11.
 
-## Results (computed locally, seed 20240117)
+## Results (computed locally from the measured specimens)
 
-Grouped holdout: 140 tracks from conditions 2 and 3; keyhole prevalence
-49.3% (69/140). Metrics are dimensionless fractions in 0--1.
+**Classification target:** `reject = 1` when measured total porosity ≥ 5 % —
+32/115 specimens (27.8 %). A screening choice, not a standards limit. All
+metrics are dimensionless 0–1 and are means across five folds.
 
-| Method | Accuracy | ROC AUC | F1 (no pore / keyhole) |
+### Grouped by laser-power band (extrapolate to an unseen power window)
+
+| Predictor | Accuracy | Balanced accuracy | ROC AUC |
 |---|---:|---:|---:|
-| Physics + process features | **0.829** | **0.905** | 0.829 / 0.829 |
-| Majority-class baseline (predict "no pore") | 0.507 | n/a | 0.673 / 0.000 |
-| Physics-free logistic (power [W], speed [mm/s]) | 0.614 | 0.695 | 0.671 / 0.534 |
+| Majority class | 0.770 | 0.500 | n/a |
+| **VED threshold rule (1 parameter)** | **0.956** | **0.971** | **0.993** |
+| VED-only logistic | 0.933 | 0.956 | 0.993 |
+| Full logistic (6 features) | 0.948 | 0.942 | 0.988 |
+| Raw power + speed only | 0.812 | 0.684 | 0.851 |
 
-Full-model confusion matrix on the held-out conditions: TN 58, FP 13, FN 11, TP 58.
-The physics features improve accuracy by 0.322 and ROC AUC by 0.210 over the
-baselines. Rosenthal verification residual: 0.169 K/s against a 1 K/s
-finite-difference tolerance. Worked physics example: `P = 300 W`,
-`v = 800 mm/s`, `h = 0.11 mm`, `t = 0.04 mm` gives VED 85.23 J/mm³,
-melt-pool width 55.9 µm and trailing length 1.16 mm.
+Regression on `log10(total porosity / %)`: mean baseline **0.265 dex**,
+VED-only fit **0.129 dex** (factor 1.35), full 6-feature fit **0.131 dex** —
+extra features buy nothing.
+
+### Grouped by VED band (extrapolate in the controlling variable — harder)
+
+| Predictor | Accuracy | Balanced accuracy | ROC AUC |
+|---|---:|---:|---:|
+| Majority class | 0.722 | 0.600 | n/a |
+| VED threshold rule | 0.861 | 0.800 | 0.801 |
+| VED-only logistic | 0.930 | 0.853 | 0.801 |
+| Full logistic | 0.913 | 0.840 | 0.703 |
+| Raw power + speed | 0.798 | 0.732 | 0.597 |
+
+Regression: mean **0.334 dex**, VED-only **0.158 dex**, full **0.188 dex** —
+the extrafeature model is *worse* under extrapolation.
+
+### Shuffled reference (optimistic, not a headline)
+
+Full logistic accuracy 0.939, balanced accuracy 0.946, ROC AUC 0.985;
+VED-only regression MAE 0.114 dex. The small gap to the power-band split shows
+this dataset is fairly smooth, but the VED-band split exposes the real limit.
+
+**Physics checks on the measured data:** Spearman(VED, LoF porosity) = −0.855;
+median LoF share of total porosity = 0.73; Rosenthal PDE residual 0.169 K/s
+against a 1 K/s tolerance (code verification only).
 
 ## Journal references
 
-- **R27** — melt-flow / pore / spatter physics (external literature; see journal dossier).
-- **R28** — conduction-to-keyhole transition (external literature; see journal dossier).
-- **R29** — Rosenthal analytical weld-pool solution, used here for code verification
-  (external literature; see journal dossier).
-- **R30** ([NIST AM-Bench](https://www.nist.gov/ambench)) — source of the public
-  single-track measurement IDs **R30/Y2R15/D06** cited in the case description.
-  No AM-Bench values are reproduced or claimed as local results here.
-- **Y2R09** ([DOI](https://doi.org/10.1007/s40964-024-00702-0)) — high-fidelity model
-  deviations, **external literature only**.
-- **Y2R10** ([DOI](https://doi.org/10.1038/s41598-026-58348-7)) — digital-twin
-  classifier results, **external literature only**.
-- **Y2R15** ([NIST AM-Bench](https://www.nist.gov/ambench)) — challenge definition, external.
-- **D06** ([NIST AM-Bench](https://www.nist.gov/ambench)) — measurement IDs and checksums, external.
+- **Reijonen et al.**, *Processability of AlNiCo 8 magnets via laser powder bed
+  fusion additive manufacturing*, Euro PM2026 Proceedings (EPMA),
+  [DOI 10.59499/EP267157253](https://doi.org/10.59499/EP267157253) — source paper.
+- **Reijonen et al.** (dataset), Zenodo,
+  [DOI 10.5281/zenodo.23390302](https://doi.org/10.5281/zenodo.23390302) —
+  measured data used here, CC BY 4.0.
+- **R27** — melt-flow / pore / spatter physics (external literature).
+- **R28** — conduction-to-keyhole transition (external literature).
+- **R29** — Rosenthal analytical weld-pool solution, used for code verification
+  (external literature).
+- **R30 / Y2R15 / D06** ([NIST AM-Bench](https://www.nist.gov/ambench)) —
+  challenge definitions and measurement IDs, **external literature only**; no
+  AM-Bench values are reproduced here.
+- **Y2R09** ([DOI](https://doi.org/10.1007/s40964-024-00702-0)) and
+  **Y2R10** ([DOI](https://doi.org/10.1038/s41598-026-58348-7)) — high-fidelity
+  model deviations and digital-twin classifier results, **external literature**.
 
 ## Validation & claims
 
-- `pytest -q`: 16 tests covering physics units and PDE residual, Rosenthal
-  limits, metric definitions, classifier training and reproducibility, grouped
-  split integrity and end-to-end ablation.
-- At least one condition family is held out from calibration; per-class F1 and
-  the full confusion matrix are reported, not only the mean accuracy.
-- Class imbalance is handled with balanced class weights; the held-out set is
-  close to balanced (49.3% positive) to keep the majority baseline meaningful.
-- One physics feature changes performance: adding melt-pool / energy-density
-  features raises ROC AUC from 0.695 to 0.905.
-- All numbers above are recomputed by `benchmarks/run_benchmark.py`; the
-  literature references are explicitly labelled external.
+- `pytest -q`: **28 tests** covering dataset bytes/MD5/SHA-256, VED arithmetic,
+  missing-value handling, fold partition, power-setpoint leakage, metrics,
+  classifier behaviour, Rosenthal units and PDE residual, and end-to-end
+  reproduction.
+- CI verifies the pinned bytes, runs pytest, reproduces the benchmark and
+  asserts the measured-data invariants.
+- Every fold is a grouped holdout for the two reported splits; the shuffled
+  split is labelled as an optimistic reference.
+- The VED threshold cut is chosen **on the training fold only** (maximising
+  balanced accuracy), so its score is not inflated by test labels.
+- All numbers are recomputed by `benchmarks/run_benchmark.py`. No value is
+  hand-entered; external literature is never counted as a local result.
 
 ## Limitations
 
-- **The benchmark is synthetic**: labels are generated from the same physics
-  features the classifier uses, so the ablation gain is partly by construction.
-  It is a software demonstration, not evidence about real IN718 parts.
-- The Rosenthal point source is singular at the focus and omits powder-scale
-  stochasticity, recoil pressure, Marangoni flow and real absorption physics;
-  the amplified absorption jitter is illustrative.
-- No plant sensor stream, CT ground truth or AM-Bench measurement is reproduced;
-  latency is not claimed because no inline hardware was used.
-- Feature importance from this model would be association, not causation.
+- **Single alloy, single machine, one campaign:** AlNiCo 8 on an SLM 125 HL,
+  115 specimens. No transfer claim to IN718, Ti-6Al-4V or other machines.
+- **Not a keyhole study.** No in-situ signal and no keyhole labels; the measured
+  porosity separates into lack-of-fusion and cracking, with LoF dominant.
+- The 5 % reject threshold is a screening choice for class balance, not a
+  qualified acceptance criterion.
+- VED is a lumped parameter: it hides beam diameter, absorptivity, powder bed
+  and scan strategy. Six specimens use non-"Stripes" strategies and are not
+  modelled separately.
+- Regression targets a log10 transform; errors in dex are not errors in
+  absolute percent and must not be read as such.
+- Rosenthal constants are reference IN718 values; the analytical solver is code
+  verification, not validation of AlNiCo 8 melt-pool geometry.
+- Feature associations are not causal. No latency or inline-deployment claim:
+  no sensor stream was used.
 
 ## Repository layout
 
-- `src/lpbf_twin/` — physics, synthetic data, classifier, metrics and pipeline.
-- `benchmarks/run_benchmark.py` — single-command reproduction; `results.json` and
-  `synthetic_dataset.csv` are its outputs.
+- `src/lpbf_twin/` — physics, measured-data loader, classifier, metrics, pipeline.
+- `data/raw/`, `data/PROVENANCE.md` — bundled measured dataset, checksum, provenance.
+- `scripts/fetch_alnico.py` — verify (`--check`) or re-download and re-pin (`--update`).
+- `benchmarks/run_benchmark.py` — single-command reproduction; `results.json`
+  and `dataset.csv` are its outputs.
 - `tests/` — pytest suite.
 - `docs/model_card.md`, `docs/vv_template.md` — filled-in reporting artefacts.
-- `.github/workflows/ci.yml` — installs requirements and runs pytest on push/PR.
+- `.github/workflows/ci.yml` — verifies data, runs pytest, reproduces benchmark.
 
-Only open or synthetic data and published literature are used. No plant or
-proprietary data are included. All artefacts are written in English.
+Only open published data and cited literature are used. No plant or proprietary
+data are included.

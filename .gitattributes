@@ -1,0 +1,4 @@
+# Keep the measured dataset byte-identical to upstream: the pinned
+# checksum is computed over these exact bytes, including CRLF line endings.
+data/raw/*.csv -text
+*.sha256 text eol=lf
